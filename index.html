@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jeu tactique, version 0.1</title>
+<style>
+/* Couleurs (mode clair puis sombre) */
+:root{color-scheme:light;--fond:#e6ead9;--texte:#1f2a22;--herbe:#a9c178;--foret:#4f7a4a;--roche:#8b8a86;--bleu:#2457a6;--rouge:#b23a32;--or:#f2c14e;--blanc:#fff}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--fond:#182019;--texte:#e8ecdf;--herbe:#647d47;--foret:#31502f;--roche:#5d5c59}}
+body{margin:0;padding:16px;background:var(--fond);color:var(--texte);font-family:system-ui,sans-serif;text-align:center}
+h1{font:700 1.3rem Georgia,serif;margin:0 0 8px}
+/* La grille : 8 colonnes égales, adaptée au mobile */
+#carte{display:grid;grid-template-columns:repeat(8,1fr);gap:2px;max-width:480px;margin:12px auto}
+.case{aspect-ratio:1;border:0;padding:0;border-radius:4px;background:var(--herbe);cursor:pointer}
+.foret{background:var(--foret)} .roche{background:var(--roche)}
+.possible{box-shadow:inset 0 0 0 3px var(--blanc)}
+.cible{box-shadow:inset 0 0 0 4px var(--or)}
+.unite{display:block;margin:8%;border-radius:50%;color:var(--blanc);font:700 .9rem/1.1 system-ui;padding:12% 0}
+.unite small{display:block;font-size:.65rem}
+.j0{background:var(--bleu)} .j1{background:var(--rouge)} .fini{opacity:.45} .choisie{outline:3px solid var(--or)}
+button.action{font:inherit;padding:8px 16px;margin:4px;cursor:pointer}
+p{margin:6px auto;max-width:480px}
+</style>
+</head>
+<body>
+<h1>Jeu tactique, version 0.1</h1>
+<p id="statut" role="status"></p>
+<div id="carte"></div>
+<button class="action" id="attendre">Terminer sans attaquer</button>
+<button class="action" id="rejouer">Nouvelle partie</button>
+<p id="info"></p>
+<p><small>S soldat, A archer (tire à 2 cases), C cavalier. Le chiffre indique les PV. Forêt : +2 en défense. Roche : infranchissable.</small></p>
+
+<script>
+// ===== 1. DONNÉES : les statistiques, identiques pour les deux camps =====
+const TYPES = {
+  S:{nom:"Soldat",   pv:20, att:11, def:4, mouv:3, portee:1},
+  A:{nom:"Archer",   pv:16, att:10, def:2, mouv:3, portee:2},
+  C:{nom:"Cavalier", pv:18, att:10, def:3, mouv:5, portee:1}
+};
+const NOMS = ["Bleu","Rouge"];
+const ROCHES = ["1,3","6,4"];               // positions "colonne,ligne"
+const FORETS = ["3,2","4,5","5,3","2,4"];   // carte symétrique
+const DEPART = [["S",2,7],["A",3,7],["C",4,7],["S",5,7]];
+
+// ===== 2. ÉTAT DE LA PARTIE =====
+let unites, joueur, premier, choisie, origine, journal, message;
+
+function nouvellePartie(){
+  unites = [];
+  for (const [t,x,y] of DEPART){
+    unites.push({t, x, y, j:0, pv:TYPES[t].pv, fini:false});
+    // Le camp rouge est le miroir exact (rotation de 180°)
+    unites.push({t, x:7-x, y:7-y, j:1, pv:TYPES[t].pv, fini:false});
+  }
+  premier = Math.random() < 0.5 ? 0 : 1;    // pile ou face, une seule fois
+  joueur = premier;
+  choisie = origine = null;
+  journal = [];                             // servira aux replays
+  message = "Pile ou face : " + NOMS[premier] + " commence.";
+  dessiner();
+}
+
+// ===== 3. RÈGLES =====
+const uniteEn = (x,y) => unites.find(u => u.x===x && u.y===y);
+const distance = (a,b) => Math.abs(a.x-b.x) + Math.abs(a.y-b.y);
+const peutAttaquer = (a,b) => distance(a,b) === TYPES[a.t].portee;
+
+// Cases atteignables : on explore la carte pas à pas
+function casesPossibles(u){
+  let bord = [[u.x,u.y]];
+  const vues = new Set([u.x+","+u.y]);
+  for (let pas=0; pas<TYPES[u.t].mouv; pas++){
+    const suivant = [];
+    for (const [x,y] of bord){
+      for (const [a,b] of [[x+1,y],[x-1,y],[x,y+1],[x,y-1]]){
+        const cle = a+","+b, occupant = uniteEn(a,b);
+        if (a<0||a>7||b<0||b>7||vues.has(cle)||ROCHES.includes(cle)) continue;
+        if (occupant && occupant.j!==u.j) continue; // un ennemi bloque
+        vues.add(cle);
+        suivant.push([a,b]);
+      }
+    }
+    bord = suivant;
+  }
+  // On ne peut pas s'arrêter sur un allié
+  return new Set([...vues].filter(c => {
+    const o = uniteEn(...c.split(",").map(Number));
+    return !o || o===u;
+  }));
+}
+
+// Dégâts = attaque - défense (aucun hasard)
+function frapper(a,d){
+  const bonus = FORETS.includes(d.x+","+d.y) ? 2 : 0;
+  const degats = Math.max(1, TYPES[a.t].att - TYPES[d.t].def - bonus);
+  d.pv -= degats;
+  return degats;
+}
+
+function finDeTour(cible){
+  const u = choisie;
+  journal.push({unite:u.t, joueur:u.j, de:origine, vers:[u.x,u.y], cible: cible ? [cible.x,cible.y] : null});
+  message = NOMS[u.j] + " a joué son " + TYPES[u.t].nom.toLowerCase() + ".";
+  if (cible){
+    message += " Dégâts : " + frapper(u,cible) + ".";
+    // Riposte si la cible survit et a la bonne portée
+    if (cible.pv>0 && peutAttaquer(cible,u)) message += " Riposte : " + frapper(cible,u) + ".";
+  }
+  u.fini = true;
+  choisie = origine = null;
+  unites = unites.filter(v => v.pv>0);      // retire les unités vaincues
+
+  const pret = j => unites.some(v => v.j===j && !v.fini);
+  if (!pret(0) && !pret(1)){                // nouvelle manche
+    unites.forEach(v => v.fini=false);
+    joueur = premier;                       // même ordre qu'au début
+  } else if (pret(1-joueur)) joueur = 1-joueur; // alternance
+  dessiner();
+}
+
+// ===== 4. CLICS =====
+function clic(x,y){
+  if (gagnant() !== null) return;
+  const u = uniteEn(x,y);
+  if (choisie && origine){                  // déjà déplacée : attaquer
+    if (u && u.j!==joueur && peutAttaquer(choisie,u)) finDeTour(u);
+    else if (u===choisie) annuler();
+    return;
+  }
+  if (u && u.j===joueur && !u.fini && u!==choisie) choisie = u;
+  else if (choisie && casesPossibles(choisie).has(x+","+y)){
+    origine = [choisie.x,choisie.y];
+    choisie.x = x; choisie.y = y;
+  } else choisie = null;
+  dessiner();
+}
+function annuler(){                         // revient avant le déplacement
+  [choisie.x,choisie.y] = origine;
+  choisie = origine = null;
+  dessiner();
+}
+function gagnant(){
+  for (const j of [0,1]) if (!unites.some(u => u.j===j)) return 1-j;
+  return null;
+}
+
+// ===== 5. AFFICHAGE =====
+function dessiner(){
+  const carte = document.getElementById("carte");
+  carte.innerHTML = "";
+  const possibles = choisie && !origine ? casesPossibles(choisie) : new Set();
+  for (let y=0; y<8; y++) for (let x=0; x<8; x++){
+    const c = document.createElement("button"), cle = x+","+y, u = uniteEn(x,y);
+    c.className = "case";
+    if (FORETS.includes(cle)) c.classList.add("foret");
+    if (ROCHES.includes(cle)) c.classList.add("roche");
+    if (possibles.has(cle)) c.classList.add("possible");
+    if (origine && u && u.j!==joueur && peutAttaquer(choisie,u)) c.classList.add("cible");
+    if (u){
+      c.innerHTML = `<span class="unite j${u.j} ${u.fini?"fini":""} ${u===choisie?"choisie":""}">${u.t}<small>${u.pv}</small></span>`;
+      c.setAttribute("aria-label", TYPES[u.t].nom+" "+NOMS[u.j]+", "+u.pv+" PV");
+    } else c.setAttribute("aria-label", "case "+(x+1)+" "+(y+1));
+    c.onclick = () => clic(x,y);
+    carte.appendChild(c);
+  }
+  const g = gagnant();
+  document.getElementById("statut").textContent = g===null ? "Au tour de " + NOMS[joueur] : "Victoire de " + NOMS[g] + " !";
+  document.getElementById("attendre").disabled = !origine || g!==null;
+  const t = choisie && TYPES[choisie.t];
+  document.getElementById("info").textContent = t
+    ? `${t.nom} : attaque ${t.att}, défense ${t.def}, mouvement ${t.mouv}, portée ${t.portee}`
+    : message;
+}
+
+document.getElementById("attendre").onclick = () => finDeTour(null);
+document.getElementById("rejouer").onclick = nouvellePartie;
+nouvellePartie();
+</script>
+</body>
+</html>
